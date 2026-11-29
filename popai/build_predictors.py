@@ -112,43 +112,41 @@ class CnnSFS(keras.Model):
 @register_keras_serializable(package="Custom")
 class CnnNpy(keras.Model):
     """
-    CNN taking SNP alignment as input.
+    CNN taking the SNP alignment as input: haplotypes (rows, in population order, with
+    sampling_dict[pop] rows for each population) x sites (columns; 0/1 minor-allele coding,
+    -1 for missing data or padding). Every haplotype goes through the same convolutions along
+    the sites; the results are then averaged over the haplotypes of each population, so the
+    order of the haplotypes within a population doesn't matter. The populations' averages are
+    combined site by site, convolved again along the sites, and averaged over the sites.
     """
-    def __init__(self, n_sites: int, sampling_dict: Dict[str,int], n_classes: int, name=None, 
+    def __init__(self, n_sites: int, sampling_dict: Dict[str,int], n_classes: int, name=None,
                  **kwargs):
         super().__init__(name=name, **kwargs)
         self.n_sites = n_sites
-        self.sampling_dict = sampling_dict
+        self.sampling_dict = dict(sampling_dict)
         self.n_classes = n_classes
-        self.conv1 = keras.layers.Conv2D(10, (3,3), activation="relu", 
-                                         padding="valid")
-        self.conv2 = keras.layers.Conv2D(10, (3,3), activation="relu", 
-                                         padding="valid")        
-        self.flat = keras.layers.Flatten()
-        self.dense1 = keras.layers.Dense(100, activation='relu')
-        self.drop = keras.layers.Dropout(0.1)
-        self.dense2 = keras.layers.Dense(50, activation='relu')
-        self.dense3 = keras.layers.Dense(n_classes, activation="softmax")
-
-        self.pooling = keras.layers.AveragePooling2D(pool_size=(2, 2), strides=(2, 2), padding="valid")
-        self.globalpool = keras.layers.GlobalAveragePooling2D()
+        self.population_sizes = [int(size) for size in self.sampling_dict.values()]
+        self.conv1 = keras.layers.Conv2D(16, (1, 8), strides=(1, 4), padding="same", activation="relu")
+        self.conv2 = keras.layers.Conv2D(16, (1, 5), strides=(1, 2), padding="same", activation="relu")
+        self.conv3 = keras.layers.Conv1D(64, 5, strides=2, padding="same", activation="relu")
+        self.globalpool = keras.layers.GlobalAveragePooling1D()
+        self.dense1 = keras.layers.Dense(64, activation='relu')
+        self.drop = keras.layers.Dropout(0.2)
+        self.dense2 = keras.layers.Dense(n_classes, activation="softmax")
 
     def call(self, x, return_intermediate=False):
-        x = tf.cast(tf.expand_dims(x, axis=-1), dtype=tf.float64) # Reshape input and cast to float dtype
+        x = tf.expand_dims(tf.cast(x, tf.float32), axis=-1)   # (batch, haplotypes, sites, 1): 0/1 alleles, -1 missing
         out = self.conv1(x)
-        out = self.pooling(out)
         out = self.conv2(out)
-        out = self.pooling(out)
-
-        out = self.flat(out)
+        populations = tf.split(out, self.population_sizes, axis=1)
+        out = tf.concat([tf.reduce_mean(p, axis=1) for p in populations], axis=-1)
+        out = self.conv3(out)
+        out = self.globalpool(out)
         out = self.dense1(out)
         out = self.drop(out)
-        out = self.dense2(out)
         if return_intermediate:
             return out  # Return feature map before further processing
- 
-        out = self.dense3(out)
-        return out
+        return self.dense2(out)
 
     def get_config(self):
         # For saving model
@@ -202,7 +200,7 @@ class NeuralNetSFS(keras.Model):
         n_classes = config.pop("n_classes")
         return (cls(n_classes, **config))
 
-def train_model(model:keras.Model, data:PopaiTrainingData, outdir:str, label:str, epochs:int=10, batch_size:int=10, learning_rate:float=0.001):
+def train_model(model:keras.Model, data:PopaiTrainingData, outdir:str, label:str, epochs:int=50, batch_size:int=10, learning_rate:float=0.001, patience:int=10):
     """
     Run model training.
     model: Keras model
@@ -214,7 +212,16 @@ def train_model(model:keras.Model, data:PopaiTrainingData, outdir:str, label:str
     optimizer = Adam(learning_rate = learning_rate)
 
     model.compile(optimizer=optimizer, loss="categorical_crossentropy", metrics=["accuracy"])
-    model.fit(data.train_loader, epochs=epochs, validation_data=data.test_loader, shuffle=False)
+    # stop when the validation loss hasn't improved for patience epochs, and keep the best epoch
+    early_stopping = keras.callbacks.EarlyStopping(monitor="val_loss", patience=patience,
+                                                   restore_best_weights=True)
+    history = model.fit(data.train_loader, epochs=epochs, validation_data=data.test_loader, shuffle=False,
+                        callbacks=[early_stopping])
+    val_loss = history.history["val_loss"]
+    best = int(np.argmin(val_loss))
+    print(f"{label}: trained {len(val_loss)} epochs; using epoch {best + 1} (lowest validation loss, "
+          f"{val_loss[best]:.4f}; validation accuracy {history.history['val_accuracy'][best]:.4f}).")
+
     model.save(os.path.join(outdir, f"{label}.keras"))
 
     # extract and save features
@@ -270,6 +277,10 @@ def predict(model_dir:str, model_file:str, data, out_dir:str, label:str, sim_dir
 
 
     model = keras.models.load_model(os.path.join(model_dir, model_file))
+
+    if label == "fcnn":
+        # each mSFS normalized to sum to 1, as msfs_collate_fn in dataset.py does for the simulated mSFS
+        data = (np.asarray(data, dtype=np.float64) / np.sum(data, axis=1, keepdims=True)).astype(np.float32)
 
     if label == "cnn":
         # one array per population pair, (replicates, rows, columns), each SFS normalized to

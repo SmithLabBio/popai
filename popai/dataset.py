@@ -92,9 +92,10 @@ class PopaiTrainingData:
         self.test_dataset =  Subset(self.dataset, test_ixs)
         # shuffle the training data in the same order every run
         shuffle_generator = torch.Generator().manual_seed(int(rng.integers(2**32)))
-        if method == "cnn":
-            self.train_loader = DataLoader(self.train_dataset, batch_size=batch_size, shuffle=True, collate_fn=custom_collate_fn, generator=shuffle_generator)
-            self.test_loader =  DataLoader(self.test_dataset,  batch_size=batch_size, shuffle=False, collate_fn=custom_collate_fn)
+        collate = {"cnn": custom_collate_fn, "fcnn": msfs_collate_fn}.get(method)
+        if collate:
+            self.train_loader = DataLoader(self.train_dataset, batch_size=batch_size, shuffle=True, collate_fn=collate, generator=shuffle_generator)
+            self.test_loader =  DataLoader(self.test_dataset,  batch_size=batch_size, shuffle=False, collate_fn=collate)
         else:
             self.train_loader = DataLoader(self.train_dataset, batch_size=batch_size, shuffle=True, generator=shuffle_generator)
             self.test_loader =  DataLoader(self.test_dataset,  batch_size=batch_size, shuffle=False)
@@ -109,5 +110,11 @@ def custom_collate_fn(batch):
                   for i in range(len(data[0])))
     return pairs, torch.from_numpy(np.stack(labels).astype(np.float32))
 
-
+def msfs_collate_fn(batch):
+    """Batch the multidimensional SFS for the FCNN: x is (batch, cells), each SFS normalized to
+    sum to 1 (as the 2D SFS are for the CNN, and the empirical mSFS in predict); y is the
+    one-hot labels, (batch, n_classes)."""
+    data, labels = zip(*batch)
+    x = np.stack([np.asarray(item, dtype=np.float64) / np.sum(item) for item in data]).astype(np.float32)
+    return torch.from_numpy(x), torch.from_numpy(np.stack(labels).astype(np.float32))
 

@@ -31,7 +31,7 @@ def _key_value_action(defaults):
             setattr(namespace, self.dest, settings)
     return KeyValueAction
 
-NETWORK_SETTINGS = {'epochs': 10, 'batch_size': 10, 'learning_rate': 0.001}
+NETWORK_SETTINGS = {'epochs': 50, 'batch_size': 10, 'learning_rate': 0.001, 'patience': 10}
 RF_SETTINGS = {'ntrees': 500}
 
 def main():
@@ -42,9 +42,9 @@ def main():
     parser.add_argument('--force', action='store_true', help='Overwrite existing results.')
     parser.add_argument('--low-memory', action='store_true', default=False, 
             help="Read the simulated datasets from disk as they are needed, instead of reading them all into memory at the start. Uses less memory, but trains more slowly.")
-    parser.add_argument('--cnn', action=_key_value_action(NETWORK_SETTINGS), nargs="?", help='Train CNN classifier of SFS. Optionally specify "epochs=XX:batch_size=YY:learning_rate=ZZ" (defaults: 10, 10, 0.001).')
-    parser.add_argument('--fcnn', action=_key_value_action(NETWORK_SETTINGS), nargs="?", help='Train FCNN classifier of SFS. Optionally specify "epochs=XX:batch_size=YY:learning_rate=ZZ" (defaults: 10, 10, 0.001).')
-    parser.add_argument('--cnnnpy', action=_key_value_action(NETWORK_SETTINGS), nargs="?", help='Train CNN classifier of alignments. Optionally specify "epochs=XX:batch_size=YY:learning_rate=ZZ" (defaults: 10, 10, 0.001).')
+    parser.add_argument('--cnn', action=_key_value_action(NETWORK_SETTINGS), nargs="?", help='Train CNN classifier of SFS. Optionally specify "epochs=XX:batch_size=YY:learning_rate=ZZ:patience=PP" (defaults: 50, 10, 0.001, 10). Training stops when the validation loss has not improved for patience epochs, and keeps the epoch with the lowest validation loss.')
+    parser.add_argument('--fcnn', action=_key_value_action(NETWORK_SETTINGS), nargs="?", help='Train FCNN classifier of SFS. Optionally specify "epochs=XX:batch_size=YY:learning_rate=ZZ:patience=PP" (defaults: 50, 10, 0.001, 10). Training stops when the validation loss has not improved for patience epochs, and keeps the epoch with the lowest validation loss.')
+    parser.add_argument('--cnnnpy', action=_key_value_action(NETWORK_SETTINGS), nargs="?", help='Train CNN classifier of alignments. Optionally specify "epochs=XX:batch_size=YY:learning_rate=ZZ:patience=PP" (defaults: 50, 10, 0.001, 10). Training stops when the validation loss has not improved for patience epochs, and keeps the epoch with the lowest validation loss.')
     parser.add_argument('--rf', action=_key_value_action(RF_SETTINGS), nargs="?", help='Train RF classifier of SFS. Optionally specify "ntrees=XX" (default: 500).')
 
     args = parser.parse_args()
@@ -73,9 +73,9 @@ def main():
     if args.fcnn: # Fully conncted neural network with multidimensional SFS 
         keras.utils.set_random_seed(config_values["seed"])   # same starting weights every run
         data = PopaiTrainingData(args.simulations, "simulated_mSFS_*.pickle",
-                config_values["seed"], args.low_memory, batch_size=args.fcnn['batch_size'])
+                config_values["seed"], args.low_memory, batch_size=args.fcnn['batch_size'], method="fnn")
         model = NeuralNetSFS(data.dataset.n_classes)
-        train_model(model, data, args.output, "fcnn", epochs=args.fcnn['epochs'], batch_size=args.fcnn['batch_size'], learning_rate = args.fcnn['learning_rate'])
+        train_model(model, data, args.output, "fcnn", epochs=args.fcnn['epochs'], batch_size=args.fcnn['batch_size'], learning_rate = args.fcnn['learning_rate'], patience=args.fcnn['patience'])
         test_model(model, data, args.output, "fcnn")
 
     if args.cnn: # CNN with 2D SFS
@@ -84,7 +84,7 @@ def main():
                 config_values["seed"], args.low_memory, batch_size=args.cnn['batch_size'], method='cnn')
         n_pairs = data.dataset[0][0].shape[0]
         model = CnnSFS(n_pairs, data.dataset.n_classes)
-        train_model(model, data, args.output, "cnn", epochs=args.cnn['epochs'], batch_size=args.cnn['batch_size'], learning_rate = args.cnn['learning_rate'])
+        train_model(model, data, args.output, "cnn", epochs=args.cnn['epochs'], batch_size=args.cnn['batch_size'], learning_rate = args.cnn['learning_rate'], patience=args.cnn['patience'])
         test_model(model, data, args.output, "cnn")
 
     if args.cnnnpy: # CNN with SNP alignment
@@ -93,7 +93,7 @@ def main():
                 config_values["seed"], args.low_memory, batch_size=args.cnnnpy['batch_size'])
         n_sites = data.dataset[0][0].shape[1]
         model = CnnNpy(n_sites, config_values["sampling dict"], data.dataset.n_classes)
-        train_model(model, data, args.output, "cnn_npy", epochs=args.cnnnpy['epochs'], batch_size=args.cnnnpy['batch_size'], learning_rate = args.cnnnpy['learning_rate'])
+        train_model(model, data, args.output, "cnn_npy", epochs=args.cnnnpy['epochs'], batch_size=args.cnnnpy['batch_size'], learning_rate = args.cnnnpy['learning_rate'], patience=args.cnnnpy['patience'])
         test_model(model, data, args.output, "cnn_npy")
 
 if __name__ == '__main__':

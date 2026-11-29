@@ -182,9 +182,9 @@ def settings_parser():
 
 
 @pytest.mark.parametrize("arguments, expected", [
-    (["--fcnn"], {"epochs": 10, "batch_size": 10, "learning_rate": 0.001}),
-    (["--fcnn", "epochs=20:batch_size=32"], {"epochs": 20, "batch_size": 32, "learning_rate": 0.001}),
-    (["--fcnn", "learning_rate=1e-4:epochs=5"], {"epochs": 5, "batch_size": 10, "learning_rate": 1e-4}),
+    (["--fcnn"], {"epochs": 50, "batch_size": 10, "learning_rate": 0.001, "patience": 10}),
+    (["--fcnn", "epochs=20:batch_size=32"], {"epochs": 20, "batch_size": 32, "learning_rate": 0.001, "patience": 10}),
+    (["--fcnn", "learning_rate=1e-4:epochs=5:patience=3"], {"epochs": 5, "batch_size": 10, "learning_rate": 1e-4, "patience": 3}),
     (["--rf", "ntrees=100"], {"ntrees": 100}),
 ])
 def test_settings(arguments, expected):

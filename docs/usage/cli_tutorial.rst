@@ -176,12 +176,9 @@ To train them, we will use the command-line tool *train_models*. It takes the fo
       --low-memory          Read the simulated datasets from disk as they are needed, instead of
                             reading them all into memory at the start. Uses less memory, but trains
                             more slowly.
-      --cnn [CNN]           Train CNN classifier of SFS. Optionally specify
-                            "epochs=XX:batch_size=YY:learning_rate=ZZ" (defaults: 10, 10, 0.001).
-      --fcnn [FCNN]         Train FCNN classifier of SFS. Optionally specify
-                            "epochs=XX:batch_size=YY:learning_rate=ZZ" (defaults: 10, 10, 0.001).
-      --cnnnpy [CNNNPY]     Train CNN classifier of alignments. Optionally specify
-                            "epochs=XX:batch_size=YY:learning_rate=ZZ" (defaults: 10, 10, 0.001).
+      --cnn [CNN]           Train CNN classifier of SFS. Optionally specify "epochs=XX:batch_size=YY:learning_rate=ZZ:patience=PP" (defaults: 50, 10, 0.001, 10). Training stops when the validation loss has not improved for patience epochs, and keeps the epoch with the lowest validation loss.
+      --fcnn [FCNN]         Train FCNN classifier of SFS. Optionally specify "epochs=XX:batch_size=YY:learning_rate=ZZ:patience=PP" (defaults: 50, 10, 0.001, 10). Training stops when the validation loss has not improved for patience epochs, and keeps the epoch with the lowest validation loss.
+      --cnnnpy [CNNNPY]     Train CNN classifier of alignments. Optionally specify "epochs=XX:batch_size=YY:learning_rate=ZZ:patience=PP" (defaults: 50, 10, 0.001, 10). Training stops when the validation loss has not improved for patience epochs, and keeps the epoch with the lowest validation loss.
       --rf [RF]             Train RF classifier of SFS. Optionally specify "ntrees=XX" (default: 500).
 
 Notes on the arguments:
