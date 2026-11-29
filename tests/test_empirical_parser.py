@@ -135,11 +135,13 @@ def test_mini_dataset_array(tmp_path, dataset):
 def test_mini_dataset_sfs_without_downsampling(tmp_path, dataset):
     # Site 1 never counts: it has missing data in pop2 (so it can't give 4 alleles) or,
     # in the multiallelic data, three alleles. The other sites, as minor-allele counts
-    # in pop1_pop2 (site 3 is a tie, so allele 0 is counted): 1_0, 2_1, 0_2.
+    # in pop1_pop2: 1_0, 0_2, and site 3, a tie (3 of the 6 copies), which counts either
+    # allele at random: 2_1 or its mirror cell 0_3.
     dp, arr = to_numpy(parse(tmp_path, **MINI[dataset]))
     downsampling = {"pop1": 2, "pop2": 4}
     msfs, _ = dp.numpy_to_msfs(arr, downsampling)
-    assert nonzero_cells(msfs[0], [2, 4]) == {"1_0": 1, "2_1": 1, "0_2": 1}
+    assert nonzero_cells(msfs[0], [2, 4]) in ({"1_0": 1, "2_1": 1, "0_2": 1},
+                                              {"1_0": 1, "0_3": 1, "0_2": 1})
     sfs_2d = dp.numpy_to_2d_sfs(arr, downsampling)[0]
     assert list(sfs_2d) == [("pop1", "pop2")]
     assert sfs_2d[("pop1", "pop2")].sum() == 3
