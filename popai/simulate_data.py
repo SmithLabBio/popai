@@ -8,7 +8,7 @@ import matplotlib.pyplot as plt
 logging.getLogger('msprime').setLevel("WARNING")
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from collections import defaultdict
-from popai.utils import minor_encoding, sort_haplotypes, two_d_sfs, multi_sfs
+from popai.utils import minor_encoding, sort_haplotypes, two_d_sfs, multi_sfs, locus_genotypes
 from tqdm import tqdm
 import pickle
 from popai.process_empirical import _apply_maxsites
@@ -17,7 +17,7 @@ class DataSimulator:
 
     """Simulate data under specified demographies."""
 
-    def __init__(self, models, labels, config, cores, downsampling, max_sites=None, output='output', user=False, sp_tree_index = False, checkpoint = False, infinite = False):
+    def __init__(self, models, labels, config, cores, downsampling, max_sites=None, max_loci=None, output='output', user=False, sp_tree_index = False, checkpoint = False, infinite = False):
         self.models = models
         self.labels = labels
         self.config = config
@@ -31,6 +31,7 @@ class DataSimulator:
         self.infinite = infinite
         if self.infinite:
             self.max_sites = len(self.config['lengths'])
+        self.max_loci = max_loci   # None: keep every locus
 
         if user == False and sp_tree_index == False:
             raise ValueError("Error in simulation command. You must either provide a species tree index list (output when constructing models), or use user-specified models.")
@@ -107,34 +108,33 @@ class DataSimulator:
             # lists for storing arrays and sizes, in the order of the replicates
             all_arrays = [None] * len(value)
             all_sizes = [None] * len(value)
+            all_loci = [None] * len(value)
 
             with ProcessPoolExecutor(max_workers=self.cores) as executor:
                 # Submit tasks, remembering each one's position in the list of replicates
                 futures = {
-                    executor.submit(self._simulate_demography, demography, self._tree(ix), draw): position
+                    executor.submit(self._simulate_replicate, demography, self._tree(ix), draw): position
                     for position, ((ix, demography), draw) in enumerate(zip(value, draws))
                 }
 
                 # Collect results as they finish, putting each in its replicate's position
                 for future in tqdm(as_completed(futures), total=len(value), desc=f"Processing simulations (Model {str(key)})"):
                     position = futures[future]
-                    all_arrays[position], all_sizes[position] = future.result()
+                    all_arrays[position], all_sizes[position], all_loci[position] = future.result()
 
             end_time = time.time()  # Record the end time
             execution_time = end_time - start_time  # Calculate the execution time
     
             self.logger.info("Simulation execution time: %s seconds.", execution_time)
     
-            for matrix_ix in range(len(all_arrays)):
-                # keep the first max_sites SNPs, or pad with missing data (-1), as for empirical data
-                modified_matrix = _apply_maxsites(all_arrays[matrix_ix], self.max_sites)
-
-                # sort the rows within each population (the empirical array is sorted the same way)
-                all_arrays[matrix_ix] = sort_haplotypes(modified_matrix, self.config["sampling dict"].values()).astype(np.int8)
-
             with open(os.path.join(self.output, 'simulated_arrays_%s.pickle' % str(key)), 'wb') as f:
                 pickle.dump(all_arrays, f)
 
+
+            # the locus-structured genotypes, with the lengths of the loci kept
+            with open(os.path.join(self.output, 'simulated_loci_%s.pickle' % str(key)), 'wb') as f:
+                pickle.dump({'lengths': np.array(self.config['lengths'][:self._loci_kept()], dtype=np.int64),
+                             'replicates': all_loci}, f)
 
             # the median number of SNPs, before max_sites
             median_size = int(np.ceil(np.median(all_sizes)))
@@ -144,7 +144,7 @@ class DataSimulator:
                              median_size)
             
             
-            del all_arrays, all_sizes
+            del all_arrays, all_sizes, all_loci
 
     def mutations_to_sfs(self, numpy_array_dict=None, nbins=None):
 
@@ -240,15 +240,36 @@ class DataSimulator:
             sample_sets.append(msprime.SampleSet(size // 2, population=source, ploidy=2))
         return sample_sets
 
+    def _simulate_replicate(self, demography, tree, draws):
+        """Simulate one replicate in a worker process, and return only what is kept of it, so the
+        main process never holds the full arrays: the array for the SFS and the CNN on arrays
+        (the first max_sites SNPs, padded with missing data (-1) as for empirical data, rows
+        sorted within each population as the empirical array is, int8); its number of SNPs
+        before max_sites; and its locus-structured genotypes (the first max_loci loci)."""
+        haplotypes, loci, positions = self._simulate_demography(demography, tree, draws)
+        array = sort_haplotypes(_apply_maxsites(haplotypes, self.max_sites),
+                                self.config["sampling dict"].values()).astype(np.int8)
+        return array, haplotypes.shape[1], locus_genotypes(haplotypes, loci, positions, self._loci_kept())
+
+    def _loci_kept(self):
+        """The number of loci kept in the locus-structured genotypes: the first max_loci loci, or
+        all of them."""
+        n_loci = len(self.config['lengths'])
+        return n_loci if self.max_loci is None else min(self.max_loci, n_loci)
+
     def _simulate_demography(self, demography, tree, draws):
-        """Simulate one replicate: its loci, with the haplotypes (rows) in sampling-dict order.
-        tree is the replicate's species tree, or None for user models."""
+        """Simulate one replicate: its loci, with the haplotypes (rows) in sampling-dict order,
+        each individual's two haplotypes next to each other. tree is the replicate's species
+        tree, or None for user models. Returns the array (haplotypes x sites), and the locus
+        and 0-based position of each site (column)."""
 
         sample_sets = self._sample_sets(demography, tree)
         n_loci = len(self.config['lengths'])
 
-        # list for storing arrays from this parameterization
+        # list for storing arrays from this parameterization, and each site's locus and position
         parameter_arrays = []
+        loci = []
+        positions = []
 
         if self.infinite:
 
@@ -271,10 +292,12 @@ class DataSimulator:
                                                 random_seed=seeds.integers(1, 2**32))
                     if mts.num_sites > 0:
                         columns.append(mts.genotype_matrix().transpose()[:, [0]])
+                        positions.append(mts.tables.sites.position[:1])
                         if len(columns) == n_loci:
                             break
 
             parameter_arrays.append(minor_encoding(np.concatenate(columns, axis=1)))
+            loci.append(np.arange(n_loci))      # each SNP is its own locus
 
         else:
             # With no recombination, a locus's gene tree doesn't depend on its length, so all the
@@ -296,8 +319,10 @@ class DataSimulator:
 
                 # rows are haplotypes, in sampling-dict order; columns are sites
                 parameter_arrays.append(minor_encoding(mts.genotype_matrix().transpose()))
+                loci.append(np.full(mts.num_sites, k))
+                positions.append(mts.tables.sites.position)
 
         # combine the parameter_ts arrays across fragments
         dataset_array = np.column_stack(parameter_arrays)
 
-        return dataset_array, dataset_array.shape[1]
+        return dataset_array, np.concatenate(loci), np.concatenate(positions)

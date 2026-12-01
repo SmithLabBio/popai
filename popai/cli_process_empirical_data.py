@@ -1,6 +1,7 @@
 import argparse
 import ast
 import os
+import pickle
 import numpy as np
 from popai import parse_input, process_empirical
 from popai.utils import sort_haplotypes
@@ -16,7 +17,7 @@ def main():
     parser.add_argument('--output', help="Path to output folder for storing SFS.")
     parser.add_argument('--force', action='store_true', help='Overwrite existing results.')
     parser.add_argument('--maxsites', type=int, help="Number of SNPs to keep from the empirical data: the first maxsites SNPs (default: keep all SNPs).", default = np.inf)
-
+    parser.add_argument('--maxloci', type=int, help="Number of loci to keep for the network on genotypes (empirical_loci.pickle): the first maxloci loci (default: keep all loci).", default=None)
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO)
@@ -62,7 +63,11 @@ def main():
         # save numpy array, with the rows sorted within each population as the simulated arrays are
         np.save(file=os.path.join(args.output, 'empirical.npy'),
         arr=sort_haplotypes(empirical_array, config_values['sampling dict'].values()).astype(np.int8))
-        
+
+        # save the locus-structured genotypes, in the format of the simulated ones
+        with open(os.path.join(args.output, 'empirical_loci.pickle'), 'wb') as f:
+            pickle.dump(data_processor.empirical_loci(max_loci=args.maxloci), f)
+
         # make plots of empirical sfs
         data_processor.plot_2dsfs(empirical_2d_sfs, output_directory=os.path.join(args.output))
 

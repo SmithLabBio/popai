@@ -10,6 +10,8 @@ Below, we provide information on the required input data. As an example, we use 
   * Alignments or a VCF
   * Pop file
 
+If alignments are provided as .fasta files, then the user must put each individual's haplotypes together (i.e., haplotype 1 for individual A is directly below or above haplotype 2).
+
 * Model Building Information
 
   * Species Tree

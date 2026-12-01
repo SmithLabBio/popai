@@ -14,7 +14,7 @@ def main():
     parser.add_argument('--output', help="Path to output folder for storing the simulated data and SFS.")
     parser.add_argument('--force', action='store_true', help='Overwrite existing results.')
     parser.add_argument('--maxsites', type=int, help="Number of SNPs to keep from each simulated dataset: the first maxsites SNPs, padded with missing data if a dataset has fewer. Use the number of SNPs in the empirical data. Needed for the CNN on arrays, which needs every dataset to be the same size (default: keep all SNPs).")
-    parser.add_argument('--cores', type=int, default=1, help="Number of cores to use when simulating data.")
+    parser.add_argument('--maxloci', type=int, help="Number of loci to keep for the network on genotypes (simulated_loci_*.pickle): the first maxloci loci. Use the same value as when processing the empirical data (default: keep all loci).")    parser.add_argument('--cores', type=int, default=1, help="Number of cores to use when simulating data.")
     parser.add_argument('--checkpoint', action='store_true', help='Keep models whose simulations already exist in the output folder, and only simulate the rest.')
     parser.add_argument('--infinite', action='store_true', help='Simulate one SNP from each of a number of unlinked loci (the number of loci in the empirical data), under an infinite sites model.')
     args = parser.parse_args()
@@ -52,7 +52,7 @@ def main():
                 return
 
             # simulate data
-            data_simulator = simulate_data.DataSimulator(parameterized_models, labels, config=config_values, cores=args.cores, downsampling=downsampling_dict, max_sites = args.maxsites, output=args.output, sp_tree_index=sp_tree_index, checkpoint=args.checkpoint, infinite=args.infinite)
+            data_simulator = simulate_data.DataSimulator(parameterized_models, labels, config=config_values, cores=args.cores, downsampling=downsampling_dict, max_sites = args.maxsites, max_loci = args.maxloci, output=args.output, sp_tree_index=sp_tree_index, checkpoint=args.checkpoint, infinite=args.infinite)
             arrays = data_simulator.simulate_ancestry_parallel()
 
     else:
@@ -74,7 +74,7 @@ def main():
                 return
 
             # simulate data
-            data_simulator = simulate_data.DataSimulator(parameterized_models, labels, config=config_values, cores=args.cores, downsampling=downsampling_dict, max_sites = args.maxsites, user=True, output=args.output, checkpoint=args.checkpoint, infinite=args.infinite)
+            data_simulator = simulate_data.DataSimulator(parameterized_models, labels, config=config_values, cores=args.cores, downsampling=downsampling_dict, max_sites = args.maxsites, max_loci = args.maxloci,, user=True, output=args.output, checkpoint=args.checkpoint, infinite=args.infinite)
             arrays = data_simulator.simulate_ancestry_parallel()
 
     

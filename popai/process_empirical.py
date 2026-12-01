@@ -6,7 +6,7 @@ import io
 import numpy as np
 import matplotlib.pyplot as plt
 import pandas as pd
-from popai.utils import minor_encoding, population_blocks, two_d_sfs, multi_sfs
+from popai.utils import minor_encoding, population_blocks, two_d_sfs, multi_sfs, locus_genotypes
 
 class DataProcessor:
 
@@ -41,7 +41,11 @@ class DataProcessor:
                     row.append(np.full(alignment.max_sequence_size, -1, dtype=np.int64))
             rows.append(np.concatenate(row))
 
-        return self._finish_array(np.array(rows), maxsites)
+        # each alignment is a locus; positions count from 0 within each alignment
+        lengths = [alignment.max_sequence_size for alignment in self.config["fastas"]]
+        loci = np.repeat(np.arange(len(lengths)), lengths)
+        positions = np.concatenate([np.arange(length) for length in lengths])
+        return self._finish_array(np.array(rows), maxsites, loci, positions)
 
     def vcf_to_numpy(self, maxsites):
 
@@ -83,7 +87,12 @@ class DataProcessor:
 
         # rows: each sample's two haplotypes, samples ordered by population
         encoded = haplotypes.reshape(n_sites, len(samples), 2).transpose(1, 2, 0)
-        return self._finish_array(encoded.reshape(2 * len(samples), n_sites), maxsites)
+
+        # each contig is a locus, numbered in the order the contigs first appear (as their lengths
+        # in the config are); positions count from 0
+        loci = pd.factorize(vcf_table['#CHROM'])[0]
+        positions = vcf_table['POS'].astype(np.int64).to_numpy() - 1
+        return self._finish_array(encoded.reshape(2 * len(samples), n_sites), maxsites, loci, positions)
 
     def find_downsampling(self, encoded_alignment):
         """For each combination of even sample sizes (one per population), count the sites
@@ -138,14 +147,27 @@ class DataProcessor:
 
           return(all_sfs, average_sites)
 
+    def empirical_loci(self, max_loci=None):
+        """The locus-structured genotypes of the data read by vcf_to_numpy or fasta_to_numpy (all
+        its SNPs, before maxsites), in the same format as the simulated ones (simulated_loci_*.pickle):
+        a dict with the lengths of the loci kept and a list of one replicate. max_loci keeps the
+        first max_loci loci (None: all of them)."""
+        haplotypes, loci, positions = self._all_snps
+        n_loci = len(self.config['lengths']) if max_loci is None else min(max_loci, len(self.config['lengths']))
+        return {'lengths': np.array(self.config['lengths'][:n_loci], dtype=np.int64),
+                'replicates': [locus_genotypes(haplotypes, loci, positions, n_loci)]}
+
     def _samples_in_order(self, dictionary):
         """Samples grouped by population, in sampling dict order."""
         return [sample for population in self.config["sampling dict"]
                 for sample, value in self.config[dictionary].items() if value == population]
 
-    def _finish_array(self, encoded_alignments, maxsites):
-        """Drop invariant sites, recode alleles by frequency, and apply maxsites."""
-        encoded_array = minor_encoding(_remove_invariant_columns(encoded_alignments))
+    def _finish_array(self, encoded_alignments, maxsites, loci, positions):
+        """Drop invariant sites, recode alleles by frequency, and apply maxsites. Keeps every
+        SNP, with its locus and position, for empirical_loci."""
+        variable = _variable_columns(encoded_alignments)
+        encoded_array = minor_encoding(encoded_alignments[:, variable])
+        self._all_snps = (encoded_array, np.asarray(loci)[variable], np.asarray(positions)[variable])
         filtered_array = _apply_maxsites(encoded_array, maxsites)
         n_snps, n_used = encoded_array.shape[1], filtered_array.shape[1]
         if n_used < n_snps:
@@ -160,12 +182,12 @@ def _check_even(downsampling):
     if not all(value % 2 == 0 for value in downsampling.values()):
         raise ValueError("Error in downampling, all keys must be even.")
 
-def _remove_invariant_columns(encoded_alignments):
-    """Remove sites (columns) with fewer than two different alleles, ignoring missing data (-1)."""
+def _variable_columns(encoded_alignments):
+    """The sites (columns) with at least two different alleles, ignoring missing data (-1)."""
     missing = encoded_alignments == -1
     largest = np.where(missing, -1, encoded_alignments).max(axis=0)
     smallest = np.where(missing, np.iinfo(encoded_alignments.dtype).max, encoded_alignments).min(axis=0)
-    return encoded_alignments[:, smallest < largest]
+    return smallest < largest
 
 def _apply_maxsites(encoded_array, maxsites):
     """Keep the first maxsites SNPs, or pad with missing data (-1) up to maxsites,

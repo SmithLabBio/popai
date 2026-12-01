@@ -228,10 +228,11 @@ def test_odd_number_of_haplotypes(setup, tmp_path):
 def test_replicate_shape_and_encoding(setup, tmp_path):
     simulator = make_simulator(setup, tmp_path)
     model, tree = model_with(setup, ["A", "B", "AB", "C", "ABC"])
-    array, n_snps = simulator._simulate_demography(model, tree, simulator._draw_random_values())
+    array, loci, positions = simulator._simulate_demography(model, tree, simulator._draw_random_values())
     print("replicate array:", array.shape)
-    assert array.shape == (sum(SIZES.values()), n_snps)
-    assert n_snps > 0
+    assert array.shape == (sum(SIZES.values()), len(loci))
+    assert len(positions) == len(loci)
+    assert array.shape[1] > 0
     assert array.min() >= 0                               # no missing data before max_sites
     # minor encoding: 0 is the most common allele at every site
     assert ((array == 0).sum(axis=0) >= (array == 1).sum(axis=0)).all()
@@ -241,9 +242,9 @@ def test_replicate_repeats_with_the_same_draws(setup, tmp_path):
     simulator = make_simulator(setup, tmp_path)
     model, tree = model_with(setup, ["A", "B", "AB", "C", "ABC"])
     draws = simulator._draw_random_values()
-    first, _ = simulator._simulate_demography(model, tree, draws)
-    again, _ = simulator._simulate_demography(model, tree, draws)
-    other, _ = simulator._simulate_demography(model, tree, simulator._draw_random_values())
+    first, *_ = simulator._simulate_demography(model, tree, draws)
+    again, *_ = simulator._simulate_demography(model, tree, draws)
+    other, *_ = simulator._simulate_demography(model, tree, simulator._draw_random_values())
     assert np.array_equal(first, again)
     assert not np.array_equal(first, other)
 
@@ -279,9 +280,10 @@ def test_each_locus_simulated_at_its_own_length(setup, tmp_path, monkeypatch):
 def test_infinite_one_snp_from_each_locus(setup, tmp_path):
     simulator = make_simulator(setup, tmp_path, infinite=True)
     model, tree = model_with(setup, ["A", "B", "AB", "C", "ABC"])
-    array, n_snps = simulator._simulate_demography(model, tree, simulator._draw_random_values())
+    array, loci, _ = simulator._simulate_demography(model, tree, simulator._draw_random_values())
     print("infinite-sites array:\n", array)
     assert array.shape == (sum(SIZES.values()), N_LOCI)
+    assert np.array_equal(loci, np.arange(N_LOCI))       # each SNP is its own locus
     assert set(np.unique(array)) == {0, 1}
     assert ((array == 1).sum(axis=0) > 0).all()           # every column is a SNP
     # the old bug reused seeds, so most loci were copies of each other
@@ -504,3 +506,71 @@ def test_user_models(tmp_path):
         assert all(a.shape == (sum(SIZES.values()), MAX_SITES) for a in arrays)
     msfs = simulator.mutations_to_sfs(None)
     assert list(msfs) == ["model_0", "model_1"]
+
+# ---------------------------------------------------------------- locus-structured genotypes
+
+def read_loci(output, label):
+    with open(os.path.join(output, f"simulated_loci_{label}.pickle"), "rb") as f:
+        return pickle.load(f)
+
+
+def test_one_loci_file_per_model(setup, simulated):
+    """Each model has a simulated_loci file: the loci's lengths, and per replicate the genotypes
+    (individuals x SNPs, 0/1/2, no missing data), the SNPs per locus and their positions."""
+    simulator, output = simulated
+    config = setup[0]
+    for label in sorted(set(setup[2])):
+        loci = read_loci(output, label)
+        assert np.array_equal(loci["lengths"], config["lengths"])
+        assert len(loci["replicates"]) == REPLICATES
+        for replicate in loci["replicates"]:
+            genotypes, per_locus, positions = (replicate["genotypes"], replicate["snps_per_locus"],
+                                               replicate["positions"])
+            assert genotypes.dtype == np.int8
+            assert genotypes.shape == (sum(SIZES.values()) // 2, per_locus.sum())
+            assert set(np.unique(genotypes)) <= {0, 1, 2}
+            assert len(per_locus) == N_LOCI and len(positions) == per_locus.sum()
+            # positions are inside each locus's length, in order within each locus
+            for locus, locus_positions in enumerate(np.split(positions, np.cumsum(per_locus)[:-1])):
+                assert (locus_positions < config["lengths"][locus]).all()
+                assert (np.diff(locus_positions) > 0).all()
+
+
+def test_locus_genotypes_pair_the_haplotypes(setup, tmp_path):
+    """Each genotype is the sum of an individual's two haplotypes (rows 2i and 2i+1 before
+    sorting), at every biallelic SNP."""
+    simulator = make_simulator(setup, tmp_path)
+    model, tree = model_with(setup, ["A", "B", "AB", "C", "ABC"])
+    draws = simulator._draw_random_values()
+    haplotypes, loci, positions = simulator._simulate_demography(model, tree, draws)
+    array, n_snps, replicate = simulator._simulate_replicate(model, tree, draws)
+    # biallelic SNPs; a few simulated sites end up with one allele (back mutations) and are dropped
+    biallelic = (haplotypes <= 1).all(axis=0) & (haplotypes == 1).any(axis=0)
+    print("SNPs:", n_snps, "biallelic:", biallelic.sum())
+    assert n_snps == haplotypes.shape[1]
+    assert array.shape == (sum(SIZES.values()), MAX_SITES) and array.dtype == np.int8
+    assert np.array_equal(replicate["genotypes"], haplotypes[0::2, biallelic] + haplotypes[1::2, biallelic])
+    assert np.array_equal(replicate["snps_per_locus"], np.bincount(loci[biallelic], minlength=N_LOCI))
+
+
+def test_max_loci_keeps_the_first_loci(setup, tmp_path):
+    simulator = make_simulator(setup, tmp_path, max_loci=3)
+    model, tree = model_with(setup, ["A", "B", "AB", "C", "ABC"])
+    draws = simulator._draw_random_values()
+    haplotypes, loci, _ = simulator._simulate_demography(model, tree, draws)
+    _, _, replicate = simulator._simulate_replicate(model, tree, draws)
+    biallelic = (haplotypes <= 1).all(axis=0) & (haplotypes == 1).any(axis=0)
+    assert len(replicate["snps_per_locus"]) == 3
+    assert replicate["genotypes"].shape[1] == (biallelic & (loci < 3)).sum()
+    # more loci than there are keeps them all
+    assert make_simulator(setup, tmp_path, max_loci=100)._loci_kept() == N_LOCI
+
+
+def test_same_loci_with_more_cores(setup, simulated, tmp_path):
+    simulator, output = simulated
+    make_simulator(setup, tmp_path, cores=2).simulate_ancestry_parallel()
+    for label in sorted(set(setup[2])):
+        for one_core, two_cores in zip(read_loci(output, label)["replicates"],
+                                       read_loci(tmp_path, label)["replicates"]):
+            for key in one_core:
+                assert np.array_equal(one_core[key], two_cores[key])
